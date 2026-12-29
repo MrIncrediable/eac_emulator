@@ -1,129 +1,144 @@
-# EAC EMULATOR 
+# eacemu_robrun — Reverse Engineering & Decompiled Source
 
-(I really don’t know what’s going on here; I did everything in GLM 5.3 flash.)
-Clean-room C++ reconstruction of the EAC-emulation core observed inside a
-Themida/WinLicense-protected game loader ("FHK Loader v3.0.8", target: ROB RUN,
-Steam AppID 4262460). 
+Full decompilation of **`eacemu_robrun.dll`**, the in-process module injected into the game by a
+commercial EOS / EAC emulator loader.
 
-**This is not decompiled original code.** The original EAC/EOS logic lives inside
-an Oreans IL86 VM (`IL86.pdb`, WinLicense 3.2.6) and cannot be recovered as
-readable C++. What this project is: a from-scratch re-implementation of the
-*observed behavior*, where every mechanism is tied to artifacts extracted from
-the live process memory dump. It exists to document **how this class of
-anti-cheat emulator works** — not to ship a working cheat.
+Alongside raw decompiler output, this repository includes a **clean, compilable C++17 reconstruction**
+of the main subsystems so you can read it like normal C++ code — not only Ghidra pseudo-C.
 
-## The scheme
+> Built with **Ghidra 12.2** (`735 / 735` functions decompiled, 0 failures).
+> Image base: `0x180000000`. All addresses in this repo are given as RVAs from the module base.
 
-```
-                                   ┌──────────────────────────┐
-   ROB RUN (Unity)                 │  LOADER (this thing)     │
-   └─ EOSSDK-Win64-Shipping.dll ───┼─► swapped DLL (proxy)    │
-      (game's own copy, swapped)   │  └─ EOSSDKOrig.dll kept  │
-   └─ EAC client (start_protected_ │                          │
-      game.exe) ───────────────────┼─► api.epicgames.dev      │
-                                   │     hosts → 0.0.0.0      │
-                                   │     = localhost:443      │
-                                   │     local HTTPS mitm     │
-                                   │       ├─ /auth/v1/oauth/ │
-                                   │       │  jwks (forged)   │
-                                   │       └─ token mint      │
-                                   │           (CNG ES256)    │
-                                   └──────────────────────────┘
-```
+---
 
-1. **hosts redirect** — `0.0.0.0 api.epicgames.dev`. On Windows, `connect()` to
-   `0.0.0.0` is localhost → the game's EOS/EAC client lands on the loader's
-   own HTTPS listener.
-2. **port 443 clearance** — `netsh http delete sslcert ipport=0.0.0.0:443`
-   removes whatever cert binding occupied the port; a self-signed cert is then
-   bound via http.sys (`netsh http add sslcert`), so the game's EOS client does
-   TLS against a cert the *client* accepts only because JWKS is also forged.
-3. **JWKS forgery** — the EOS client fetches `/auth/v1/oauth/jwks` to learn
-   which keys may sign its tokens. The mitm serves its **own** public key →
-   tokens minted by the loader validate as "Epic".
-4. **token minting** — ES256 JWTs minted locally (CNG), `eac_jwt.txt` written,
-   response shaped `{"userToken":"...","account_id":"..."}`.
-5. **SDK swap** — game's `EOSSDK-Win64-Shipping.dll` backed up to
-   `EOSSDKOrig.dll`, a proxy DLL staged via `.arm2.tmp` and renamed into place.
-6. **injection** — `VirtualAllocEx` → `WriteProcessMemory` →
-   `CreateRemoteThread(LoadLibraryW)` into the game process.
-7. **launch** — `steam_appid.txt` (4262460), `EasyAntiCheat_EOS_Setup.exe
-   install`, then `start_protected_game.exe`.
-8. **watch** — `[SVC]` state machine (STARTING/RUNNING/STOPPING/STOPPED), on
-   game exit reports `{"reason":"game_exit"}`.
+## What this module actually is
 
-## Evidence table (artifact → mechanism)
+It is **not** the loader itself. The loader downloads this DLL over its authenticated HTTP session,
+keeps it in memory and maps it manually into the game process (`ROB RUN`, a **Unity IL2CPP** game —
+it looks for `GameAssembly.dll` and `UnityPlayer.dll`, not an Unreal binary).
 
-| Artifact from live memory dump | Mechanism | Reconstructed in |
-|---|---|---|
-| `0.0.0.0` + `api.epicgames.dev` + `hosts` | hosts redirect | `hosts_redirect.cpp` |
-| `netsh http delete sslcert ipport=0.0.0.0:443` | port 443 clearance | `ssl_port.cpp` |
-| `eacemu-jwks-intercept` | mitm service name | `ssl_port.cpp` |
-| `/auth/v1/oauth/jwks` | JWKS endpoint | `mitm_server.cpp` |
-| `SING_MINT_TICKET`, `SingMintV2`, `MintRunnerV2.exe`, `eac_jwt.txt` | token minting | `jwt_mint.cpp` |
-| `"userToken":"`, `{"account_id":"` | token response shape | `mitm_server.cpp` |
-| `EOSSDKOrig.dll`, `.arm2.tmp` | SDK swap + staging | `sdk_stager.cpp` |
-| `VirtualAllocEx failed: `, `WriteProcessMemory failed: `, `CreateRemoteThread failed: `, `LoadLibraryW` | remote DLL injection | `injector.cpp` |
-| `4262460`, `steam_appid.txt`, `install`, `start_protected_game.exe` | game launch | `game_launch.cpp` |
-| `[SVC] %s state=%s`, `RUNNING/STOPPED/STARTING/STOPPING` | session state machine | `session_watch.cpp` |
-| `{"reason":"game_exit"}`, `{"reason":"force_stop"}` | exit reporting | `session_watch.cpp` |
-| `Successfully joined room`, `in_match=1`, `NotifyDisconnected` | match monitor | `session_watch.cpp` |
-| `[EOS] Steam ticket received`, `[EOS] Successfully authorized`, `[EOS] AntiCheatClient interface successfully connected` | log lines reproduced | `mitm_server.cpp` |
+Once mapped into the game, `eacemu_robrun.dll`:
 
-Deep-dives into each mechanism, with evidence offsets — see [`docs/`](docs/):
+1. **Spoofs EOS AntiCheatClient** — hooks `EOSSDK-Win64-Shipping.dll` exports via **EAT (Export Address Table)**
+   rewriting with inline hooks as fallback, and answers `EOS_Success` to the game (`BeginSession`, `EndSession`,
+   `GetSystemRequirementStatus` → *Supported*, `SetPersistentSetting` → `EOS_Success`, `GetPersistentSetting` →
+   `EOS_NotFound`, notify callbacks with IDs 1 and 5, etc.).
+2. **Relays EAC traffic to the loader** — client-to-server EAC messages are pushed over a **v2 duplex named pipe**
+   to the loader, which forwards them to the real backend.
+3. **Fakes `EOS_Connect_Login` tickets** — builds JSON like
+   `{"userToken":"...","credType":N,"idToken": "***"}` from login options and pushes it to the loader.
+4. **Spoofs Steam WebAPI tickets** — intercepts `GetAuthTicketForWebApi` for identity
+   `"epiconlineservices"` (Steam handle `cb168` callback filtering, `SteamAPI_ManualDispatch_*` hooks).
+5. **Spoofs machine fingerprint (HWID)** — registry values (`machineguid`, `hwprofileguid`, `susclientid`,
+   `machineid`, `computerhardwareid(s)`, `installationid`, `taskuniqueid`), SMBIOS strings
+   (`To be filled by O.E.M.`, `Default string`, `System Manufacturer`, `BIOSReleaseDate`, `SystemBiosDate`),
+   machine SID string (`ConvertSidToStringSidA/W`), computer name / hostname (`DESKTOP-XXXXXXX`), player name
+   (`PlayerXXXX`), plus hooks targeting `iphlpapi.dll`, `setupapi.dll`, `tbs.dll`, `ncrypt.dll`.
+6. **Hooks loader functions** — IAT hooks on `LoadLibraryA/W/ExW` and `GetProcAddress` inside the game EXE,
+   `GameAssembly.dll` and `UnityPlayer.dll`, so it catches the moment `EOSSDK-Win64-Shipping.dll` is loaded.
+   Also hooks `inet_ntop` / `InetNtopW` in `ws2_32.dll`.
 
-- [`00-overview.md`](docs/00-overview.md) — the full session pipeline map
-- [`01-eac-emulation.md`](docs/01-eac-emulation.md) — hosts/sslcert/mitm/JWKS
-- [`02-token-minting.md`](docs/02-token-minting.md) — SingMintV2, ES256 JWT
-- [`03-sdk-swap.md`](docs/03-sdk-swap.md) — EOSSDK swap + injection
-- [`04-hwid-binding.md`](docs/04-hwid-binding.md) — Device ID construction
-- [`05-backend-protocol.md`](docs/05-backend-protocol.md) — loader↔VPS protocol
-- [`06-session-lifecycle.md`](docs/06-session-lifecycle.md) — state machine
-- [`07-themida-notes.md`](docs/07-themida-notes.md) — dump methodology
-- [`08-other-findings.md`](docs/08-other-findings.md) — misc findings (cleaner, Steam integration)
+### Important: it refuses to run standalone
 
-## Why it works
-
-The whole scheme rests on **client-side trust that is never re-validated
-server-side**:
-
-- the game trusts its own copy of `EOSSDK-Win64-Shipping.dll`;
-- the EAC client trusts the JWKS endpoint it was pointed at (now local);
-- the game's servers accept the client's EOS identity without re-checking the
-  token signature against Epic's real JWKS.
-
-One server-side update that re-validates EOS tokens against Epic's real keys —
-and the entire emulator class collapses. That is the documented fragility.
-
-## Build
+The module has a **cryptographic gate** (`signature_gate_and_jwt`, RVA `0x2ca0`) using Windows CNG
+(`BCryptOpenAlgorithmProvider`, SHA-256, `BCryptVerifySignature`). On startup it verifies a server-issued
+"play authorization" block. If the signature is missing or invalid it logs:
 
 ```
-./build.sh          # llvm-mingw x86_64, produces eacemu-recon.exe
+[SEC] Invalid or missing server play authorization
 ```
 
-Requires llvm-mingw (UCRT). Links only system DLLs: `httpapi.dll`,
-`bcrypt.dll`, `crypt32.dll`, `advapi32.dll`, `ws2_32.dll` — httpapi is loaded
-dynamically.
+and **exits before installing any hooks**. This is why simply loading the DLL into a process without the
+loader's authorization material does nothing.
+
+---
+
+## Repository layout
 
 ```
-eacemu-recon.exe --serve     # hosts+cert+mitm only (the EAC/EOS core)
-eacemu-recon.exe --clean     # undo hosts line, remove sslcert binding
-eacemu-recon.exe --help
+.
+├── README.md                        # This file
+├── reference/
+│   └── eacemu_robrun.dll            # The exact original DLL captured from loader download (reference)
+├── reconstructed/                   # Clean, readable C++17 reimplementation (compiles with MinGW/MSVC)
+│   ├── include/                     # Headers: EOS hooks, pipe protocol, HWID spoofer, Steam hooks, gate
+│   ├── src/                         # Implementations
+│   ├── tests/test_pure.cpp          # Offline unit tests (verified running under Wine)
+│   ├── CMakeLists.txt
+│   └── build_mingw.sh               # One-shot build script (DLL + unit test binary)
+├── src/decompiled/                  # All 735 decompiled functions organized by subsystem (13 folders)
+│   ├── entry_and_init/
+│   ├── signature_gate_and_jwt/
+│   ├── pipe_relay_ipc/
+│   ├── eos_anticheat_hooks/
+│   ├── eos_connect_login/
+│   ├── steam_ticket_hooks/
+│   ├── hwid_spoof/
+│   ├── loader_iat_hooks/
+│   ├── network_hooks/
+│   ├── hook_and_module_helpers/
+│   ├── module_helper_functions/
+│   ├── logging/
+│   ├── msvc_crt_stl/                # MSVC CRT/STL runtime separated from game-logic code
+│   ├── ghidra_types.h               # Ghidra primitive types & CONCAT/ZEXT/SUB macros
+│   ├── decompiled_globals.h         # extern declarations for referenced globals
+│   └── decompiled_prototypes.h      # Forward declarations for all 735 functions
+├── include/                         # Same headers at top-level for -I convenience
+├── docs/
+│   ├── ARCHITECTURE.md              # Deep technical walkthrough with RVAs
+│   ├── PROTOCOL.md                  # Pipe framing, opcodes, shared memory block, XOR encodings
+│   ├── HOOKS.md                     # Complete hook tables (EOS exports, HWID surfaces, Steam, loader)
+│   └── FUNCTION_INDEX.tsv           # Full table of 735 functions: RVA, size, module, name
+└── tools/
+    └── DecompileExport.java         # Ghidra headless script used to export all functions
 ```
 
-Everything requiring elevation (hosts, 443, machine cert store) fails cleanly
-without admin — by design; the original loader ran elevated too.
+---
 
-## What is NOT reconstructed (and why)
+## Build the clean C++ reconstruction
 
-- The replaced `EOSSDK-Win64-Shipping.dll`'s proprietary logic (this is the
-  emulator's own client code — a proxy-DLL skeleton plus a stub generator is
-  provided instead: `sdk_proxy/`, `tools/gen_stubs.py`).
-- License/queue backend protocol of the loader (out of scope: that is the
-  monetization module, not the EAC emulation).
-- Exact EOS response schemas beyond the observed field names — the VM hides
-  the serializers; gaps are marked `[RECON-GAP]` in code.
+### Linux cross-compile (MinGW-w64)
 
-## License
+```bash
+cd reconstructed
+bash build_mingw.sh
+```
 
-MIT. For research/education.
+Produces:
+- `build/eacemu_reconstructed.dll` — the reconstructed DLL (`-static-libgcc -static-libstdc++`, no MinGW DLL deps)
+- `build/emu_tests.exe` — unit tests for pure logic (JSON builder, PRNG profile, SMBIOS patch, SID rewrite, gate)
+
+### Windows / MSVC
+
+```powershell
+cd reconstructed
+cmake -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release
+```
+
+> **What `reconstructed/` is:** a clean-room readable C++ reimplementation of the decompiled logic, meant
+> for study. Pure functions (protocol framing, XOR string decoding, JSON construction, PRNG name generation,
+> SMBIOS string patching, SID formatting, EAT hook engine) are implemented fully. Functions that depend on
+> live loader state (exact session tokens in shared memory, server-signed authorization blob) are wired
+> with documented interfaces and safe local fallbacks — they will not emulate a live backend on their own.
+
+---
+
+## Reproduce the raw decompilation in Ghidra
+
+1. Open `reference/eacemu_robrun.dll` in Ghidra 12.2 (image base `0x180000000`), run Auto-Analysis.
+2. Run `tools/DecompileExport.java` as a post-script, passing an output directory as argument.
+3. The script writes `functions/<rva>_<name>.c` for every function plus `index.tsv` (RVA, size, name, strings).
+
+SHA-256 of the reference binary:
+`c8a5598bd924f19c604f8cc32f9db8aab54e778b8d87153dd74211f6518dcbcf` (272,384 bytes, PE32+ x64).
+
+---
+
+## Where to start reading
+
+- **Startup flow:** `src/decompiled/entry_and_init/01.cpp` (`module_main_initialize` at RVA `0xcba0`)
+- **Why it won't run without the loader:** `src/decompiled/signature_gate_and_jwt/01.cpp` (RVA `0x2ca0`)
+- **Pipe protocol & framing:** `docs/PROTOCOL.md` and `reconstructed/src/pipe_protocol.cpp`
+- **EOS AntiCheatClient spoofing:** `src/decompiled/eos_anticheat_hooks/` (`eos_ac_BeginSession_hook` at RVA `0x7330`)
+- **HWID spoofing engine:** `src/decompiled/hwid_spoof/`
