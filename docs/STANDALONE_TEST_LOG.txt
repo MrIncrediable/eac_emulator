@@ -1,0 +1,18 @@
+=== Standalone Case A: no EOSSDK, no loader, no shm, no pipe server ===
+LoadLibrary -> 00006fcb12ae0000
+Volume serial before=43000000 after=33BA166A
+[20:08:12.670] EAC:standalone init start (no external server required)
+[20:08:12.670] EAC:HWID_HOOKS installed=8
+[20:08:12.670] [IAT] module kernel32 loader hooks=2
+[20:08:12.670] EAC:HOOK_ATTACHED
+
+=== Standalone Case B: EOSSDK preloaded before our DLL ===
+LoadLibrary -> 00006fa2a9f50000
+Hooked AddNotifyClientIntegrityViolated returned 5 (want 5)
+Hooked GetProtectMessageOutputLength r=0 len=123 (want r=0 len=123)
+Hooked BeginSession (no pipe server running!) r=0 elapsed=0.37 ms (must be < 50ms)
+[20:08:18.046] EAC:standalone init start (no external server required)
+[20:08:18.047] EAC:EOSSDK_HOOKED eat=0 inline=27
+[20:08:18.047] EAC:HOOK_ATTACHED
+
+Static imports of built eacemu_robrun.dll: KERNEL32.dll, msvcrt.dll (0 PE exports, matching original).

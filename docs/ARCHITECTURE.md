@@ -1,53 +1,40 @@
 # Architecture Notes (`eacemu_robrun.dll`)
 
-Binary facts:
-- Format: PE32+ x86-64 DLL (`Characteristics = 0x2022`), `ImageBase = 0x180000000`, `SizeOfImage = 0x48000`.
-- Entry point RVA `0x11e90` (`dll_entry_point`) → calls MSVC `__security_init_cookie` (`0x12490`), then
-  MSVC CRT DLL dispatch `__DllMainCRTStartup` (`0x11d60`), which dispatches to user DllMain (`0xce60`).
-- Sections: `.text` (`0x1000`, size `0x2ab98`), `.rdata` (`0x2c000`), `.data` (`0x3f000`), `.pdata` (`0x42000`),
-  `.fptable` (`0x45000`), `.rsrc` (`0x46000`), `.reloc` (`0x47000`).
-- PE import table lists **only** `ntdll.dll` (6 funcs), `bcrypt.dll` (9 funcs), `KERNEL32.dll` (104 funcs).
-  Everything else (`EOSSDK`, `steam_api64.dll`, `advapi32.dll`, `ws2_32.dll`, `winhttp`/`wininet`, etc.) is resolved
-  dynamically via `GetModuleHandleA` / `LoadLibrary` / `GetProcAddress`.
+## Binary facts
+- PE32+ x86-64 DLL, `ImageBase = 0x180000000`, `SizeOfImage = 0x48000`, entry RVA `0x11E90`.
+- Static PE imports: only `ntdll.dll` (6), `bcrypt.dll` (9), `KERNEL32.dll` (104). Everything else resolved dynamically.
+- Injected by the loader into game process (`ROB RUN` — Unity IL2CPP: `GameAssembly.dll` and `UnityPlayer.dll`).
+- Reference binary SHA-256: `c8a5598bd924f19c604f8cc32f9db8aab54e778b8d87153dd74211f6518dcbcf` (272,384 bytes).
 
-## Init sequence (RVA 0xcba0 — `module_main_initialize`)
+## Original binary startup sequence (`0xCBA0` — reference only)
+1. Debug log opened only when `C:\SingularityOracle\debug_hook.flag` exists →
+   writes timestamped lines `[%02u:%02u:%02u.%03u] ...` to `C:\SingularityOracle\EACEMU-HOOK_hook.log`.
+2. Non-blocking shared-memory readiness loop (`0x29F0` — `OpenFileMappingA` of 380B block, 40 × 25 ms).
+3. **ECDSA P-256 FHK server authorization gate (`0x2CA0`)**: original FHK licensing lock — aborts
+   if no valid FHK-server signature is present in shared memory. **Removed in root `src/` and `include/` (standalone).**
+4. `InstallHwidHooks` (`0xB140` — 21 HWID hooks) and IAT hooks on host EXE (`0xC960` — `LoadLibrary*` + `GetProcAddress`).
+5. Polls for `GameAssembly.dll` / `UnityPlayer.dll` (up to 3000 × 20 ms) and hooks their IAT until EOS module
+   is hooked (`DAT_180041797` flag). Logs warning after 60 s if EOSSDK not detected.
+6. Reads `%TEMP%\eac_jwt.txt`, pushes cached JWT to loader via `OP_TICKET` (13), sets shared flag `0x02`, logs
+   `EAC:HOOK_ATTACHED`.
 
-1. **Optional debug log** — if `C:\SingularityOracle\debug_hook.flag` exists, opens
-   `C:\SingularityOracle\EACEMU-HOOK_hook.log` (append). Log lines are formatted
-   `[%02u:%02u:%02u.%03u] message` (local time + milliseconds).
-2. **Session state wait** — up to `0x28` (40) iterations with `Sleep(0x19)` (25 ms), polling pipe/session state
-   via helper `0x29f0` (maps shared memory block).
-3. **Server play-authorization check** — `0x2ca0` uses CNG `BCryptVerifySignature` with `SHA256`.
-   Failure → logs `[SEC] Invalid or missing server play authorization ` and returns early (no hooks).
-4. **HWID spoof install** — `0xb140` (`install_hwid_and_smbios_hooks`), hooks `GetSystemFirmwareTable`,
-   `DeviceIoControl`, registry reads, SID string conversion, hostname APIs. Logs `EAC:HWID_HOOKS installed=%d`.
-5. **IAT hooks on loader functions** — `0xc960` (`install_iat_hooks_for_module`) patches IAT of:
-   - main executable (`ROB RUN.exe`)
-   - `GameAssembly.dll` (Unity IL2CPP)
-   - `UnityPlayer.dll` (Unity native engine)
-   It hooks `LoadLibraryA`, `LoadLibraryW`, `LoadLibraryExW` and `GetProcAddress` (log:
-   `[IAT] %s kernel32 loader hooks=%d`). Polls for Unity DLLs in a loop of up to 3000 × `Sleep(0x14)` (20 ms).
-6. **EOS export hooking** — EAT rewriting on `EOSSDK-Win64-Shipping.dll` (log `EAC:EOSSDK_HOOKED eat=%d inline=%d`).
-   Loader hooks (`0xc620`, `0xc6e0`, `0xc7a0`) log `[LDR] LoadLibraryExW loaded EOSSDK-Win64-Shipping.dll` etc.
-   if the DLL is loaded dynamically after init.
-7. **Network hooks** — `ws2_32.dll` `inet_ntop` and `InetNtopW` (log `EAC:WS2_32_HOOKED inline=%d`).
-8. **JWT push & session flags** — loads `%TEMP%\eac_jwt.txt` (`0x23f0`), discards stale/expired tokens
-   (`[PIPE] Discarded stale/expired %TEMP%\eac_jwt.txt`), pushes JWT to loader with `OP_TICKET` (`0x1c60`).
-   Sets flags bit `0x02` in the shared memory block (`flags` byte at offset `0x5C`) after pushing JWT.
+## How game ↔ EAC emulation loop works
+1. Game calls hooked `EOS_AntiCheatClient_BeginSession` (`0x7330`) → module brings up duplex pipe relay to loader
+   (shared memory + named pipe `\\.\pipe\{9B3E2D55-...}`) and signals session active.
+2. Game/EAC SDK calls `ReceiveMessageFromServer` (`0x7CA0` hook intercepts message path): payload is validated and
+   pushed into relay queue → relay worker sends **pipe opcode 3** frames to loader.
+3. Loader sends **pipe opcode 4** frames back → module queues them (cap 4096) → on every `EOS_Platform_Tick`
+   (`0x6130` hook) it calls original Tick and drains the queue into game's bound `OnMessageToServer` callback
+   with `{ClientData, MessageData, MessageLength}`.
+4. Login tokens flow both ways: `Connect_CopyIdToken` sniffs Epic `IdToken` JWT; Steam ticket request obtains a
+   real Steam `epiconlineservices` ticket → callback `0xA8` → hex-encoded `userToken` + JWT + `credType` packed
+   as JSON and sent to loader under `OP_TICKET` (`13`).
 
-## Internal classes of communication
-
-The module talks to the loader over two parallel channels (both detailed in `PROTOCOL.md`):
-
-- **Shared memory block** (380 bytes, `Local\FontGlyphCacheV2-{3B1A2C4D-...}`) — holds credentials/tokens,
-  dynamic pipe GUID suffix, session status bytes and flags. The loader maps it; the DLL opens it with
-  `OpenFileMappingA` + `MapViewOfFile`.
-- **Duplex named pipe** (`\\.\pipe\{9B3E2D55-...}`) — framed binary protocol (`magic 0xA5C31B9E`) for
-  `OP_PLAY` handshake, `OP_TICKET` JWT pushes, and C2S/S2C EAC packet relay queues.
-
-## Strings are partially XOR-obfuscated
-
-Names of named kernel objects (named pipe prefix and fallback pipe name) are stored as arrays of `uint16_t`
-values and decoded on the stack with a position-dependent XOR key stream — see `PROTOCOL.md` for the exact
-formula. Game log strings and EOS export names, on the other hand, are stored as plain ASCII in `.rdata`
-(RVAs `0x38040`–`0x39810`).
+## Standalone `src/dllmain.cpp` startup (actual behavior)
+1. Open `eacemu_robrun.log` next to DLL and log `EAC:standalone init start`.
+2. Install 21 HWID hooks (`InstallHwidHooks`) and IAT loader hooks on host executable.
+3. If `EOSSDK-Win64-Shipping.dll` is already loaded — inline-hook its exports immediately (27/27 on SDK 1.15.5).
+4. Log `EAC:HOOK_ATTACHED` immediately (no gate, no shared-memory or pipe wait).
+5. Optional background pipe connect (`KickConnectAsync`) — attaches only if a pipe server exists; game threads
+   never block on it.
+6. Background loop (up to 60s) patches late-loaded `GameAssembly.dll` / `UnityPlayer.dll` and EOSSDK.

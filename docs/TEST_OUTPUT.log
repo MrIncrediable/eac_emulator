@@ -1,0 +1,75 @@
+=== TestLengthDecoder ===
+PASS line 28: ihook::DecodeInstructionLength((const uint8_t*)"\x55") == 1
+PASS line 29: ihook::DecodeInstructionLength((const uint8_t*)"\x48\x83\xEC\x20") == 4
+PASS line 30: ihook::DecodeInstructionLength((const uint8_t*)"\x48\x8B\x05\x11\x22\x33\x44") == 7
+PASS line 31: ihook::DecodeInstructionLength((const uint8_t*)"\xE8\x10\x00\x00\x00") == 5
+PASS line 32: ihook::DecodeInstructionLength((const uint8_t*)"\xEB\x05") == 2
+PASS line 33: ihook::DecodeInstructionLength((const uint8_t*)"\x0F\x85\x01\x00\x00\x00") == 6
+=== TestInlineHookRIPAndJumps ===
+PASS line 53: code1 != nullptr
+PASS line 65: before == g_magic_value
+PASS line 68: ok1 && tramp1 != nullptr
+  hook ret=deadbeef12345678 tramp ret=1122334455667788
+PASS line 72: hooked_ret == 0xDEADBEEF12345678ULL
+PASS line 73: tramp_ret == g_magic_value
+PASS line 74: ihook::Uninstall(code1)
+PASS line 75: reinterpret_cast<FnVoidRetU64>(code1)() == g_magic_value
+PASS line 94: fn2() == 1337
+PASS line 97: ihook::Install(code2, (void*)&FakeHookFn, &tramp2)
+PASS line 98: reinterpret_cast<int (__cdecl*)()>(code2)() == (int)(0xDEADBEEF12345678ULL & 0xFFFFFFFF)
+PASS line 100: reinterpret_cast<int (__cdecl*)()>(tramp2)() == 1337
+PASS line 101: ihook::Uninstall(code2)
+PASS line 102: fn2() == 1337
+PASS line 109: k32 != nullptr
+PASS line 111: sysTarget != nullptr
+PASS line 113: ihook::Install(sysTarget, (void*)&FakeHookFn, &sysTramp)
+  GetConsoleCP after hook = 305419896 (expect 305419896)
+PASS line 116: gotAfterHook == (UINT)(0xDEADBEEF12345678ULL & 0xFFFFFFFF)
+  original via trampoline = 0
+PASS line 121: origVal != gotAfterHook || origVal == GetConsoleCP()
+PASS line 122: ihook::Uninstall(sysTarget)
+=== TestIATHook ===
+  iat HookModule patched 4 slots
+PASS line 133: n > 0
+PASS line 137: k32viaHook == GetModuleHandleA("kernel32.dll")
+PASS line 140: restored == n
+PASS line 141: LoadLibraryA("kernel32.dll") == GetModuleHandleA("kernel32.dll")
+=== TestDuplexPipeLoopback ===
+PASS line 268: th != nullptr
+PASS line 272: ok && proto::Client().IsPipeConnected()
+PASS line 288: delivered
+PASS line 292: wr == WAIT_OBJECT_0
+PASS line 305: tw == WAIT_OBJECT_0
+  pipe test server error count = 0
+PASS line 308: g_pipe_errors.load() == 0
+=== TestHwidAndJson ===
+PASS line 318: (mac[0] & 1) == 0 && (mac[0] & 2) == 2
+PASS line 322: s1 == s2 && s1 != 0 && s1 != 0x12345678u
+  spoofed prod='S0MSUNG_NVMA_051' serial='SN06553350421B6CF1'
+PASS line 334: strcmp((char*)(outBuf + 150), "SN1234567890ABCDEF") != 0
+PASS line 335: outBuf[150 + strlen((char*)(outBuf + 150))] == '\0'
+  smbios string now='ROG STRIX B550-F GAMIN'
+PASS line 351: strcmp((char*)(smb + 28), "To be filled by O.E.M.") != 0
+  spoofed MachineGuid='2dbc99ef-d2b6-9e08-32d9-1439dbf2d808'
+PASS line 357: strchr(buf, '-') != nullptr
+PASS line 358: strlen(buf) < 64
+PASS line 361: js == "{\"userToken\":\"U123\",\"credType\":6,\"idToken\":\"IDJWT\"}"
+=== TestEosDirectAndRealDll ===
+  direct self-test score = 19 (19 subchecks)
+PASS line 371: st == 19
+  real EOSSDK handle = 00006f0e164e0000
+PASS line 377: eosMod != nullptr
+  exports present=27, HookEosModule hooked=27
+PASS line 405: eos::IsEosHooked()
+PASS line 406: present == 27
+PASS line 407: hooked == present
+  E9-patched export entries: 27
+PASS line 416: e9count == present
+PASS line 423: fnPoll != nullptr && fnPoll(nullptr, nullptr, &outU, &outB) == 0x18 && outU == 0 && outB == 0
+PASS line 431: fnGPL != nullptr && fnGPL(nullptr, &po, &gotLen) == 0 && gotLen == 77
+PASS line 436: fnAdd != nullptr && reinterpret_cast<uintptr_t>(fnAdd(nullptr, nullptr, nullptr, nullptr)) == 5
+PASS line 442: fnBegin != nullptr && fnBegin(nullptr, nullptr) == 0
+PASS line 443: fnEnd != nullptr && fnEnd(nullptr, nullptr) == 0
+
+=========================================
+TEST RESULT: ALL PASSED (failures=0)

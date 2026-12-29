@@ -1,0 +1,78 @@
+// Small hook stubs referenced by the EOS hook descriptor table (RVA 0x3fc90) that
+// Ghidra 12.2 auto-analysis did NOT turn into standalone functions (they sit in alignment gaps).
+// Each entry below was recovered directly from machine-code disassembly of reference/eacemu_robrun.dll.
+
+#include <cstdint>
+
+// --- RVA 0x6120: hook for EOS_Platform_GetAntiCheatServerInterface (orig slot 0x41498) ---
+// Machine code:
+//   48 8B 05 71 B3 03 00   mov rax, [rip+0x3B371]  ; loads global orig ptr at RVA 0x41498
+//   48 85 C0               test rax, rax
+//   74 03                  je skip (0x612f)
+//   FF E0                  jmp rax               ; tail-jumps to original if non-null
+//   C3                     ret                   ; else returns with RAX=0/garbage (here nullptr)
+extern void* (*g_origSlot_Platform_GetAntiCheatServerInterface)(void* platform);
+
+void* Recovered_0x6120_GetAntiCheatServerInterface(void* platform) {
+    if (g_origSlot_Platform_GetAntiCheatServerInterface) return g_origSlot_Platform_GetAntiCheatServerInterface(platform);
+    return nullptr;
+}
+
+// --- RVA 0x6310: hook for EOS_Auth_CopyIdToken (orig slot 0x41740) ---
+// Machine code: mov rax, [orig]; test rax,rax; je +; jmp rax; ... mov eax, 0x18; ret
+typedef int32_t (__cdecl *FnCopyIdToken)(void* h, void* opts, void* outTok);
+extern FnCopyIdToken g_origSlot_Auth_CopyIdToken;
+
+int32_t Recovered_0x6310_Auth_CopyIdToken(void* h, void* opts, void* outTok) {
+    if (g_origSlot_Auth_CopyIdToken) return g_origSlot_Auth_CopyIdToken(h, opts, outTok);
+    return 0x18;  // literal 0x18 (24)
+}
+
+// --- RVA 0x79c0: hook for EOS_AntiCheatClient_PollStatus (orig slot 0x41428) ---
+// Machine code:
+//   4C 85 C0   test r8, r8       ; param 3 (r8) = outStatus uint32_t*
+//   74 07      je next
+//   41 C7 00 00 00 00 00  mov dword [r8], 0
+//   B8 18 00 00 00        mov eax, 0x18
+//   4D 85 C9              test r9, r9  ; param 4 (r9)
+//   74 04                 je end
+//   41 C6 01 00           mov byte [r9], 0
+//   C3                    ret
+int32_t Recovered_0x79c0_PollStatus(void* /*h*/, void* /*opts*/, uint32_t* outStatus, uint8_t* outByte) {
+    if (outStatus) *outStatus = 0;
+    if (outByte) *outByte = 0;
+    return 0x18;
+}
+
+// --- RVA 0x7b10: hook for EOS_AntiCheatClient_RemoveNotifyMessageToServer ---
+// Machine code: mov qword [rip+...], 0 (RVA 0x41EB8 = callback); mov qword [rip+...], 0 (RVA 0x41DE0 = clientData); ret
+extern void (*g_cb_OnMessageToServer)(void*);
+extern void* g_cb_ClientData;
+
+void Recovered_0x7b10_RemoveNotifyMessageToServer(void* /*h*/, void* /*id*/) {
+    g_cb_OnMessageToServer = nullptr;
+    g_cb_ClientData = nullptr;
+}
+
+// --- RVA 0x7b30: AddNotifyMessageToPeer -> mov eax, 2; ret ---
+void* Recovered_0x7b30_AddNotifyMessageToPeer() { return reinterpret_cast<void*>(2); }
+
+// --- RVA 0x7b40: shared no-op used by RemoveNotifyMessageToPeer / RemoveNotifyPeerActionRequired /
+//                 RemoveNotifyPeerAuthStatusChanged / RemoveNotifyClientIntegrityViolated -> bare `ret` ---
+void Recovered_0x7b40_RemoveNotifyVoidNoop() {}
+
+// --- RVA 0x7b50: AddNotifyPeerActionRequired -> mov eax, 3; ret ---
+void* Recovered_0x7b50_AddNotifyPeerActionRequired() { return reinterpret_cast<void*>(3); }
+
+// --- RVA 0x7b60: AddNotifyPeerAuthStatusChanged -> mov eax, 4; ret ---
+void* Recovered_0x7b60_AddNotifyPeerAuthStatusChanged() { return reinterpret_cast<void*>(4); }
+
+// --- RVA 0x7c90: shared return-zero stub for AddExternalIntegrityCatalog, RegisterPeer,
+//                 UnregisterPeer and ReceiveMessageFromPeer -> `xor eax, eax; ret` (EOS_Success = 0) ---
+int32_t Recovered_0x7c90_ReturnEOS_Success() { return 0; }
+
+// Definitions for the extern globals above (so this reference unit links cleanly).
+void* (*g_origSlot_Platform_GetAntiCheatServerInterface)(void*) = nullptr;
+FnCopyIdToken g_origSlot_Auth_CopyIdToken = nullptr;
+void (*g_cb_OnMessageToServer)(void*) = nullptr;
+void* g_cb_ClientData = nullptr;

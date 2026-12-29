@@ -1,4 +1,10 @@
-*.exe
+build/
+build-cmake/
 *.o
 *.obj
-*.tmp
+*.log
+!docs/*.log
+*.exe
+.vscode/
+.idea/
+.DS_Store
